@@ -75,7 +75,7 @@ async function conectarBase(modo, sala, yo, alMensaje) {
   const canal = cliente.channel(`kart-${sala}`, { config: { broadcast: { self: false, ack: false } } });
   canal.on('broadcast', { event: 'm' }, ({ payload }) => entregar(payload));
   await new Promise((ok, mal) => {
-    const t = setTimeout(() => mal(new Error('Supabase no respondió. ¿El proyecto está pausado?')), 10000);
+    const t = setTimeout(() => mal(new Error('No se pudo conectar con el servidor del juego (Supabase). Si lleva días sin usarse se pausa: pide al organizador que lo reactive. Mientras, puedes practicar contra bots.')), 10000);
     canal.subscribe((estado) => {
       if (estado === 'SUBSCRIBED') { clearTimeout(t); ok(); }
       if (estado === 'CHANNEL_ERROR' || estado === 'TIMED_OUT') { clearTimeout(t); mal(new Error('No se pudo abrir la sala en Supabase.')); }

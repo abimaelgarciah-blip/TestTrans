@@ -1,0 +1,35 @@
+name: Mantener Supabase activo
+
+# El plan gratuito de Supabase pausa el proyecto tras 7 días sin uso, y entonces ni el reto ni
+# Kart Fiesta pueden conectarse. Una consulta ligera cada 2 días lo mantiene activo.
+# Si la consulta falla (por ejemplo, porque ya estaba pausado), el flujo queda en rojo y GitHub
+# avisa por correo: hay que reactivar el proyecto en el panel de Supabase.
+on:
+  schedule:
+    - cron: '37 14 */2 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Consultar las tablas del reto y del juego
+        run: |
+          eval "$(node --input-type=module -e "const c = (await import(process.cwd() + '/config.js')).default; console.log('URL=' + c.supabase.url + '; CLAVE=' + c.supabase.claveAnonima)")"
+          fallo=0
+          for tabla in resultados kart_carreras; do
+            codigo=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$URL/rest/v1/$tabla?select=*&limit=1" -H "apikey: $CLAVE" -H "Authorization: Bearer $CLAVE")
+            echo "$tabla → HTTP $codigo"
+            [ "$codigo" = "200" ] || fallo=1
+          done
+          if [ "$fallo" = "1" ]; then
+            echo "::error::Supabase no respondió. Probablemente está pausado: reactívalo en https://supabase.com/dashboard"
+            exit 1
+          fi
