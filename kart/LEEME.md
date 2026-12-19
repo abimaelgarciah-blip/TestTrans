@@ -29,6 +29,8 @@ quedó mejor en la última carrera. Desde la carrera 2, quien va abajo en la tab
 | ⭐ Súper estrella | Invencible y rápido 7 s; arrolla a quien toque |
 | ⚡ Rayo encogedor | Encoge y frena a todos los demás |
 | 🥧 Pastelazo | Mancha la pantalla de todos los que van adelante |
+| 💣 Bomba | Se lanza en arco, cae y explota a los 2 segundos (o al tocarla): hace girar a todos los cercanos |
+| 👻 Fantasma ladrón | 4.5 s transparente y atravesando todo; además le roba su poder a alguien que va adelante |
 
 **En la pista** (en los mismos lugares para todos):
 
@@ -39,6 +41,13 @@ quedó mejor en la última carrera. Desde la carrera 2, quien va abajo en la tab
 | Reino Dulce 🍭 | 🍩 donas que ruedan | chocolate |
 
 Además hay tres **flechas turbo** por vuelta que dan un acelerón. La estrella ⭐ te hace inmune a obstáculos y charcos.
+
+**Relieve:** el camino sube y baja con colinas y bajíos; de subida cuesta, de bajada se agarra vuelo. Hay dos
+**rampas** amarillas por vuelta (una justo después de una flecha turbo): el kart sale volando y, si el salto
+es largo, al caer gana un mini turbo. Alrededor hay montañas nevadas (Pradera), mar (Playa) o cerros de dulce.
+
+**Sonidos:** motor que sube de tono con la velocidad, salto, aterrizaje, derrape, la voz de cada obstáculo
+(muuu, clic-clic, boing), explosiones y el fantasma.
 
 ## Tres formas de conectarse
 
@@ -80,8 +89,11 @@ un solo paquete, 2 veces por segundo. Si varios quedan en 🌐, conviene que se 
 
 Notas:
 
-1. Un proyecto gratuito de Supabase se **pausa tras 7 días sin uso**. Si el juego dice “Supabase no
-   respondió”, reactívalo en el panel de Supabase.
+1. Un proyecto gratuito de Supabase se **pausa tras 7 días sin uso**. El flujo
+   `.github/workflows/supabase-activo.yml` hace una consulta ligera cada 2 días para mantenerlo activo; si
+   falla (porque ya estaba pausado), queda en rojo y GitHub avisa por correo: reactívalo en el panel de Supabase.
+   GitHub apaga los flujos programados de un repositorio que pasa 60 días sin cambios: si eso pasa,
+   vuelve a activarlo en *Actions*.
 2. El historial compartido vive en la tabla `kart_carreras` (ya creada en el proyecto «reto-transcripcion»
    con [`docs/kart-supabase.sql`](../docs/kart-supabase.sql)). Solo permite leer e insertar. Si Supabase no
    responde, cada equipo guarda su propio historial y lo avisa en pantalla.
@@ -98,7 +110,8 @@ pestañas con `?red=local`.
 kart/index.html, estilos.css   pantallas (portada, sala, carrera, resultados, podio, historial)
 kart/js/main.js                flujo de sala y Gran Premio; el anfitrión decide resultados
 kart/js/juego.js               motor: física, vista 3D tipo “modo 7”, poderes, bots, HUD
-kart/js/pistas.js              3 pistas: Pradera Feliz 🌻, Playa Pirata 🏝️, Reino Dulce 🍭
+kart/js/pistas.js              3 pistas: Pradera Feliz 🌻, Playa Pirata 🏝️, Reino Dulce 🍭, con su relieve
+kart/js/render3d.js            karts 3D, poderes, esferas y partículas
 kart/js/personajes.js          personajes y nombres de bots
 kart/js/puntos.js              puntos, desempates y sorteo de poderes (con pruebas)
 kart/js/red.js                 transporte: servidor, Supabase o pestañas locales

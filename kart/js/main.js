@@ -269,6 +269,8 @@ function recibir(tipo, d, de) {
     case 'rayo': carrera?.recibirRayo(d.de); break;
     case 'pastel': carrera?.recibirPastel(d.de, d.prog); break;
     case 'meta': carrera?.registrarMeta(d.id, d.tiempo); break;
+    case 'robar': carrera?.recibirRobar(d.de, d.a); break;
+    case 'robo': carrera?.recibirRobo(d.para, d.item); break;
     default: break;
   }
 }

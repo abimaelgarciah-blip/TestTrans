@@ -164,6 +164,37 @@ export function apurarMusica(f = 1.12) { factorTempo = f; }
 
 export function detenerMusica() { cancion = null; }
 
+// Motor del kart propio: dos osciladores filtrados cuyo tono sigue a la velocidad.
+let motor = null;
+export function motorIniciar() {
+  if (!asegurar() || motor) return;
+  const o1 = ctx.createOscillator(); o1.type = 'sawtooth';
+  const o2 = ctx.createOscillator(); o2.type = 'square';
+  const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 500;
+  const g = ctx.createGain(); g.gain.value = 0;
+  o1.frequency.value = 55; o2.frequency.value = 27;
+  o1.connect(f); o2.connect(f); f.connect(g).connect(maestro);
+  o1.start(); o2.start();
+  motor = { o1, o2, f, g };
+}
+export function motorActualizar(vel, turbo, enAire) {
+  if (!motor || !ctx) return;
+  const t = ctx.currentTime;
+  const r = Math.min(1, Math.abs(vel) / 420);
+  const base = 52 + r * 120 + (turbo ? 35 : 0) + (enAire ? 30 : 0);
+  motor.o1.frequency.setTargetAtTime(base, t, 0.06);
+  motor.o2.frequency.setTargetAtTime(base * 0.5, t, 0.06);
+  motor.f.frequency.setTargetAtTime(380 + r * 1300 + (turbo ? 600 : 0), t, 0.08);
+  motor.g.gain.setTargetAtTime(0.03 + r * 0.035, t, 0.1);
+}
+export function motorDetener() {
+  if (!motor || !ctx) return;
+  const m = motor;
+  motor = null;
+  m.g.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+  setTimeout(() => { try { m.o1.stop(); m.o2.stop(); } catch { /* ya detenido */ } }, 400);
+}
+
 // Efectos de sonido.
 export function sfx(nombre) {
   if (!asegurar() || silencio) return;
@@ -182,6 +213,20 @@ export function sfx(nombre) {
     case 'rayo': ruido(d, t, 0.8, 0.7, 'lowpass', 3000); tono(d, { tipo: 'square', nota: 96, t, dur: 0.6, vol: 0.15, desliz: -48 }); break;
     case 'pastel': ruido(d, t, 0.25, 0.6, 'lowpass', 500); tono(d, { tipo: 'sine', nota: 55, t, dur: 0.3, vol: 0.3, desliz: -12 }); break;
     case 'choque': ruido(d, t, 0.12, 0.35, 'lowpass', 800); break;
+    case 'salto': tono(d, { tipo: 'sine', nota: 60, t, dur: 0.35, vol: 0.22, desliz: 14 }); ruido(d, t, 0.25, 0.25, 'bandpass', 1200); break;
+    case 'tope': bombo(d, t); break;
+    case 'aterrizaje': bombo(d, t); ruido(d, t, 0.3, 0.45, 'lowpass', 600); tono(d, { tipo: 'triangle', nota: 43, t, dur: 0.25, vol: 0.3, desliz: -7 }); break;
+    case 'derrape': ruido(d, t, 0.12, 0.13, 'bandpass', 2600); break;
+    case 'bomba': ruido(d, t, 0.3, 0.35, 'bandpass', 900); ruido(d, t + 0.1, 0.5, 0.18, 'highpass', 5000); break;
+    case 'explosion': ruido(d, t, 1.2, 0.9, 'lowpass', 900); tono(d, { tipo: 'sine', nota: 40, t, dur: 0.8, vol: 0.5, desliz: -16 }); ruido(d, t, 0.25, 0.5, 'highpass', 3000); break;
+    case 'fantasma':
+      tono(d, { tipo: 'sine', nota: 79, t, dur: 0.6, vol: 0.18, desliz: -10 });
+      tono(d, { tipo: 'triangle', nota: 86, t: t + 0.18, dur: 0.6, vol: 0.12, desliz: -12 });
+      break;
+    case 'robo': [88, 93, 100].forEach((n, k) => tono(d, { tipo: 'triangle', nota: n, t: t + k * 0.06, dur: 0.12, vol: 0.2 })); break;
+    case 'voz-pradera': tono(d, { tipo: 'sawtooth', nota: 46, t, dur: 0.75, vol: 0.13, desliz: -4 }); tono(d, { tipo: 'sine', nota: 58, t, dur: 0.7, vol: 0.1, desliz: -4 }); break;
+    case 'voz-playa': [0, 0.09, 0.18, 0.27].forEach((dt) => tono(d, { tipo: 'square', nota: 95, t: t + dt, dur: 0.03, vol: 0.09 })); break;
+    case 'voz-dulce': tono(d, { tipo: 'sine', nota: 55, t, dur: 0.45, vol: 0.28, desliz: 17 }); break;
     case 'charco': ruido(d, t, 0.35, 0.5, 'lowpass', 700); tono(d, { tipo: 'sine', nota: 50, t, dur: 0.25, vol: 0.2, desliz: -7 }); break;
     case 'vuelta': [84, 88].forEach((n, k) => tono(d, { nota: n, t: t + k * 0.1, dur: 0.15, vol: 0.2 })); break;
     case 'meta': [72, 76, 79, 84, 79, 84].forEach((n, k) => tono(d, { nota: n, t: t + k * 0.12, dur: 0.2, vol: 0.22 })); break;

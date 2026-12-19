@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Buffer } from 'node:buffer';
-import { ordenarCarrera, calcularTotales, codigoSala, limpiarCodigo, limpiarNombre, sortearItem, pesosItem, formatoTiempo, PUNTOS } from '../kart/js/puntos.js';
-import { lineaCentral, indiceCercano, parrilla, PISTAS, elementosPista, zonaEn, posicionObstaculo, POS_CHARCOS, POS_TURBOS, POS_OBSTACULOS } from '../kart/js/pistas.js';
+import { ordenarCarrera, calcularTotales, codigoSala, limpiarCodigo, limpiarNombre, sortearItem, pesosItem, formatoTiempo, PUNTOS, ITEMS } from '../kart/js/puntos.js';
+import { lineaCentral, indiceCercano, parrilla, PISTAS, elementosPista, zonaEn, posicionObstaculo, POS_CHARCOS, POS_TURBOS, POS_OBSTACULOS, POS_SALTOS, perfilRelieve, construirRelieve, MUNDO } from '../kart/js/pistas.js';
 import { agrupar } from '../kart/js/guardado.js';
 import { leerMarco, crearMarco, registroValido } from '../kart/servidor.js';
 
@@ -49,7 +49,10 @@ describe('kart: puntos', () => {
     assert.ok(pesosItem(1).platano < pesosItem(0).platano);
     let n = 0;
     const azar = () => ((n = (n * 9301 + 49297) % 233280) / 233280);
-    for (let i = 0; i < 200; i++) assert.ok(['platano', 'cohete', 'misil', 'turbo', 'estrella', 'rayo', 'pastel'].includes(sortearItem(i / 200, azar)));
+    const vistos = new Set();
+    for (let i = 0; i < 400; i++) { const it = sortearItem(i / 400, azar); assert.ok(ITEMS.includes(it)); vistos.add(it); }
+    assert.ok(vistos.has('bomba') && vistos.has('fantasma'), 'los poderes nuevos sí salen');
+    assert.equal(pesosItem(0).fantasma, 0, 'el primer lugar no roba');
   });
 });
 
@@ -96,6 +99,45 @@ describe('kart: obstáculos, charcos y flechas turbo', () => {
         assert.ok(mayor - menor > p.ancho * 0.6, 'el obstáculo no cruza la pista');
       }
       assert.ok(p.obstaculo.emoji && p.obstaculo.texto && p.charco.colores.length === 3);
+    });
+  }
+});
+
+describe('kart: relieve (colinas, rampas y montañas)', () => {
+  it('las rampas no se enciman con charcos, esferas ni obstáculos', () => {
+    const otros = [...POS_CHARCOS.map((c) => c[0]), ...POS_TURBOS.map((t) => t[0]), ...POS_OBSTACULOS, 0.2, 0.5, 0.78];
+    for (const s of POS_SALTOS) for (const o of otros) assert.ok(Math.abs(s - o) >= 0.029, `rampa ${s} muy cerca de ${o}`);
+  });
+
+  for (const p of PISTAS) {
+    it(`${p.nombre}: meta plana, rampas que lanzan y camino parejo de orilla a orilla`, () => {
+      const pts = lineaCentral(p.puntos);
+      const N = pts.length;
+      const { camino } = perfilRelieve(p, N);
+      // Plano cerca de la meta y en la parrilla de salida.
+      for (let i = -10; i <= 10; i++) assert.ok(Math.abs(camino[(i + N) % N]) < 0.5, 'la meta debe estar plana');
+      // Cada rampa sube y cae de golpe (eso es lo que hace volar al kart).
+      for (const fr of POS_SALTOS) {
+        const i = Math.floor(fr * N);
+        const subida = (camino[i] - camino[(i - 3 + N) % N]) / 30;
+        const caida = (camino[(i + 4) % N] - camino[i]) / 40;
+        assert.ok(subida > 0.25, `la rampa ${fr} casi no sube (${subida.toFixed(2)})`);
+        assert.ok(caida < -0.25, `la rampa ${fr} no cae (${caida.toFixed(2)})`);
+      }
+      const rel = construirRelieve(p, pts);
+      // Atravesando el camino (sin contar las rampas) la altura casi no cambia.
+      for (let i = 0; i < N; i += 37) {
+        const q = pts[i], nx = -Math.sin(q.ang), ny = Math.cos(q.ang);
+        const izq = rel.altura(q.x + nx * p.ancho * 0.4, q.y + ny * p.ancho * 0.4);
+        const der = rel.altura(q.x - nx * p.ancho * 0.4, q.y - ny * p.ancho * 0.4);
+        assert.ok(Math.abs(izq - der) < 6, `camino inclinado de lado en ${i}: ${izq.toFixed(1)} vs ${der.toFixed(1)}`);
+      }
+      // Lejos de la pista: montañas altas, o mar si es la playa.
+      const lejos = [rel.altura(5, 5), rel.altura(MUNDO - 5, MUNDO - 5), rel.altura(5, MUNDO - 5)];
+      if (p.relieve.fuera === 'mar') assert.ok(lejos.every((h) => h < 0), 'la playa termina en el mar');
+      else assert.ok(Math.max(...lejos) > 120, 'debería haber montañas alrededor');
+      // Sin escalones al salir del mundo.
+      assert.ok(Math.abs(rel.altura(-1, 1000) - rel.altura(1, 1000)) < 3);
     });
   }
 });

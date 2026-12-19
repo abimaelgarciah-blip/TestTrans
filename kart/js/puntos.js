@@ -77,7 +77,7 @@ export function limpiarNombre(texto) {
 
 // Ítem según la posición: los de atrás reciben cosas más poderosas.
 // fraccion: 0 = primer lugar, 1 = último.
-export const ITEMS = ['platano', 'cohete', 'misil', 'turbo', 'estrella', 'rayo', 'pastel'];
+export const ITEMS = ['platano', 'cohete', 'misil', 'turbo', 'estrella', 'rayo', 'pastel', 'bomba', 'fantasma'];
 export function pesosItem(fraccion) {
   const f = Math.min(1, Math.max(0, fraccion));
   return {
@@ -88,6 +88,8 @@ export function pesosItem(fraccion) {
     estrella: 1 + 14 * f,
     rayo: f > 0.5 ? 6 * f : 0,
     pastel: 10,
+    bomba: 7 + 7 * f,
+    fantasma: f > 0.15 ? 3 + 8 * f : 0,   // el primer lugar no roba
   };
 }
 

@@ -1,14 +1,17 @@
 // Motor de la carrera: física arcade, pseudo-3D estilo "modo 7", ítems, bots y dibujo.
-import { indiceCercano, parrilla, posicionObstaculo, MUNDO, MURO, PASTO } from './pistas.js';
+import { indiceCercano, parrilla, posicionObstaculo, MUNDO, MURO, PASTO, LADO_RELIEVE, PASO_RELIEVE } from './pistas.js';
 import { personaje } from './personajes.js';
 import { VUELTAS, sortearItem, ordinal, formatoTiempo } from './puntos.js';
-import { sfx, apurarMusica } from './audio.js';
-import { crearCamara, dibujarKart3D, dibujarCohete3D, dibujarPlatano, dibujarBolaFuego, dibujarEsfera, Particulas, imagenEmoji, puntoKart, COLORES_CONFETI, hexARgb, mezclar, tono } from './render3d.js';
+import { sfx, apurarMusica, motorIniciar, motorActualizar, motorDetener } from './audio.js';
+import { crearCamara, dibujarKart3D, dibujarCohete3D, dibujarPlatano, dibujarBolaFuego, dibujarBomba, dibujarEsfera, Particulas, imagenEmoji, puntoKart, COLORES_CONFETI, hexARgb, mezclar, tono } from './render3d.js';
 
 const ALTURA_CAM = 26;
 const DIST_CAM = 92;
 const LEJOS = 1500;
 const ENVIOS_POR_SEG = 7;
+const PASO_OCL = 24;                       // profundidad entre "capas" de oclusión del terreno
+const NIVELES_OCL = Math.ceil(LEJOS / PASO_OCL);
+const GRAVEDAD = 520;
 
 export const INFO_ITEMS = {
   platano: { emoji: '🍌', nombre: 'Plátano' },
@@ -18,7 +21,12 @@ export const INFO_ITEMS = {
   estrella: { emoji: '⭐', nombre: 'Súper estrella' },
   rayo: { emoji: '⚡', nombre: 'Rayo encogedor' },
   pastel: { emoji: '🥧', nombre: 'Pastelazo' },
+  bomba: { emoji: '💣', nombre: 'Bomba' },
+  fantasma: { emoji: '👻', nombre: 'Fantasma ladrón' },
 };
+const DIBUJO_PROYECTIL = { platano: dibujarPlatano, cohete: dibujarBolaFuego, misil: dibujarCohete3D, bomba: dibujarBomba };
+const MECHA_BOMBA = 2.1;     // segundos desde que se lanza hasta que explota
+const RADIO_BOMBA = 85;
 const LISTA_EMOJIS = Object.values(INFO_ITEMS).map((i) => i.emoji);
 
 const normalizar = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -66,7 +74,7 @@ export class Carrera {
         id: c.id, nombre: c.nombre, pj: personaje(c.personaje), bot: !!c.bot, local,
         x: l.x, y: l.y, ang: l.ang, vel: 0, idx: l.idx, vuelta: -1, prog: -1 + l.idx / this.pista.N,
         terminado: false, tiempo: null, lugar: i + 1, item: null, ruleta: 0, flags: 0,
-        ef: { turbo: 0, estrella: 0, giro: 0, encogido: 0, pastel: 0 },
+        ef: { turbo: 0, estrella: 0, giro: 0, encogido: 0, pastel: 0, fantasma: 0 },
         red: { x: l.x, y: l.y, ang: l.ang, vel: 0, t: performance.now() }, visto: performance.now(),
         ia: { carril: (Math.random() - 0.5) * 0.5, habilidad: 0.86 + Math.random() * 0.1, usarEn: 0, cambio: 0, atento: Math.random() < 0.7 },
         autopiloto: !!c.bot,
@@ -82,6 +90,8 @@ export class Carrera {
     window.addEventListener('resize', this._redimensionar);
     this.prepararTactil();
     this.redimensionar();
+    if (this.yoKart) motorIniciar();
+    this.vocesObstaculo = new Map();
     this.tAnterior = performance.now();
     this._bucle = (t) => this.bucle(t);
     this.raf = requestAnimationFrame(this._bucle);
@@ -89,6 +99,7 @@ export class Carrera {
 
   destruir() {
     this.finalizada = true;
+    motorDetener();
     cancelAnimationFrame(this.raf);
     window.removeEventListener('keydown', this._tecla);
     window.removeEventListener('keyup', this._tecla);
@@ -209,7 +220,14 @@ export class Carrera {
       k.angAnt = k.ang;
       const objetivo = k.ef.giro > 0 ? 0 : limitar(dAng / Math.max(dt, 0.001) / 2.2, -1, 1);
       k.volante = (k.volante ?? 0) + (objetivo - (k.volante ?? 0)) * Math.min(1, dt * 10);
-      k.altura = k.ef.giro > 0 ? Math.abs(Math.sin(k.ef.giro * 5.2)) * 5 : (k.sobrePasto && Math.abs(k.vel) > 40 ? Math.abs(Math.sin(ahora / 55 + k.x * 0.01)) * 0.8 : 0);
+      // Altura: el kart va sobre el terreno (o por el aire) + brinquitos por golpes o por el pasto.
+      k.suelo = this.pista.altura(k.x, k.y);
+      if (!k.local) {
+        const objetivoZ = k.suelo + (k.enAire ? 9 : 0);
+        k.z = k.z === undefined ? objetivoZ : k.z + (objetivoZ - k.z) * Math.min(1, dt * 8);
+      }
+      const brinco = k.ef.giro > 0 ? Math.abs(Math.sin(k.ef.giro * 5.2)) * 5 : (k.sobrePasto && !k.enAire && Math.abs(k.vel) > 40 ? Math.abs(Math.sin(ahora / 55 + k.x * 0.01)) * 0.8 : 0);
+      k.altura = Math.max(k.z ?? k.suelo, k.suelo) + brinco;
       this.efectosKart(k, dt);
       if (k.ruleta > 0) {
         k.ruleta -= dt;
@@ -229,12 +247,16 @@ export class Carrera {
     if (this.cam) {
       for (const tb of this.pista.turbos) {
         if (Math.random() < dt * 5 && Math.hypot(tb.x - this.cam.x, tb.y - this.cam.y) < 700) {
-          this.particulas.emitir({ tipo: 'chispa', x: tb.x + (Math.random() - 0.5) * 30, y: tb.y + (Math.random() - 0.5) * 20, z: 1, vz: 30 + Math.random() * 20, vida: 0.6, tam: 1.4, crece: -0.5 });
+          this.particulas.emitir({ tipo: 'chispa', x: tb.x + (Math.random() - 0.5) * 30, y: tb.y + (Math.random() - 0.5) * 20, z: (tb.suelo ?? 0) + 1, vz: 30 + Math.random() * 20, vida: 0.6, tam: 1.4, crece: -0.5 });
         }
       }
     }
-    this.particulas.actualizar(dt);
+    this.particulas.actualizar(dt, this.pista.altura);
     this.actualizarBoton(ahora);
+    if (this.yoKart) {
+      motorActualizar(this.fase === 'carrera' || this.fase === 'cuenta' ? this.yoKart.vel : 0, this.yoKart.ef.turbo > 0, !!this.yoKart.enAire);
+      this.vocesDeObstaculos(ahora);
+    }
     this.calcularLugares();
     if (corriendo) this.revisarColisiones(ahora);
 
@@ -272,8 +294,16 @@ export class Carrera {
       if (k === this.yoKart) { sfx('turbo'); this.aviso('🔥 ¡Turbo!', 800, 'grande'); }
     }
     k.zonaAnterior = zona;
+    // Pendiente: de subida cuesta, de bajada se agarra vuelo.
+    const ca = Math.cos(k.ang), sa = Math.sin(k.ang);
+    const pend = (this.pista.altura(k.x + ca * 8, k.y + sa * 8) - this.pista.altura(k.x - ca * 8, k.y - sa * 8)) / 16;
+    if (!k.enAire) vmax *= limitar(1 - pend * 1.6, 0.8, 1.15);
 
-    if (k.ef.giro > 0) {
+    if (k.enAire) {
+      // En el aire no se acelera ni se frena; se puede girar un poquito.
+      if (k.ef.giro > 0) k.ang += 10 * dt;
+      else k.ang += ent.giro * 2.5 * dt * 0.35;
+    } else if (k.ef.giro > 0) {
       k.ang += 10 * dt;
       k.vel *= 1 - 2.5 * dt;
     } else {
@@ -286,6 +316,7 @@ export class Carrera {
       if (k.ef.turbo) k.vel = Math.max(k.vel, 400);
       const agarre = 0.55 + 0.45 * limitar(Math.abs(k.vel) / 90, 0, 1); // se puede girar aun casi parado
       k.ang += ent.giro * 2.5 * dt * agarre * Math.sign(k.vel || 1);
+      k.vel -= pend * GRAVEDAD * 0.6 * dt;
     }
 
     const nx = k.x + Math.cos(k.ang) * k.vel * dt;
@@ -299,16 +330,72 @@ export class Carrera {
       if (k === this.yoKart) { sfx('choque'); this.sacudida = 0.4; }
     }
 
+    this.fisicaVertical(k, dt);
+
     // Rescate: si alguien se queda atorado (contra un muro o en el pasto), lo regresamos a la pista.
     if (this.fase === 'carrera' && Math.abs(k.vel) < 45 && k.ef.giro <= 0 && (ent.acel || ent.freno)) k.atorado = (k.atorado ?? 0) + dt;
     else k.atorado = 0;
     if (k.atorado > 2.5) {
       const p = this.pista.pts[k.idx];
       k.x = p.x; k.y = p.y; k.ang = p.ang; k.vel = 0; k.atorado = 0;
+      k.z = this.pista.altura(p.x, p.y); k.vz = 0; k.sueloAnt = k.z; k.enAire = false;
       if (k === this.yoKart) { this.camAng = p.ang; this.aviso('🎈 ¡Te rescatamos!', 1500, 'mal'); }
     }
 
     this.avanzarVuelta(k, ahora);
+  }
+
+  // Gravedad: el kart se pega al terreno; si el suelo "se acaba" (cresta o rampa), sale volando.
+  fisicaVertical(k, dt) {
+    const suelo = this.pista.altura(k.x, k.y);
+    if (k.z === undefined || Math.abs(suelo - (k.sueloAnt ?? suelo)) > 40) { k.z = suelo; k.vz = 0; k.sueloAnt = suelo; }
+    const vzSuelo = (suelo - k.sueloAnt) / Math.max(dt, 0.001);
+    k.vz -= GRAVEDAD * dt;
+    k.z += k.vz * dt;
+    if (k.z <= suelo) {
+      if (k.enAire) this.aterrizar(k);
+      k.z = suelo;
+      k.vz = limitar(vzSuelo, -220, 220);
+      k.enAire = false;
+      k.tiempoAire = 0;
+    } else if (k.z > suelo + 1.5) {
+      if (!k.enAire && k === this.yoKart && k.vz > 30) sfx('salto');
+      k.enAire = true;
+      k.tiempoAire = (k.tiempoAire ?? 0) + dt;
+    }
+    k.sueloAnt = suelo;
+  }
+
+  aterrizar(k) {
+    const fuerte = (k.tiempoAire ?? 0) > 0.3;
+    if (this.cam && Math.hypot(k.x - this.cam.x, k.y - this.cam.y) < 700) {
+      const r = Math.random;
+      for (let i = 0; i < (fuerte ? 12 : 5); i++) {
+        const [x, y, z] = puntoKart(k, (r() - 0.5) * 24, (r() - 0.5) * 22, 1);
+        this.particulas.emitir({ tipo: 'polvo', x, y, z, vx: (r() - 0.5) * 90, vy: (r() - 0.5) * 90, vz: 20 + r() * 30, vida: 0.7, tam: 2.4, crece: 1.6, alfa: 0.7 });
+      }
+    }
+    if (k === this.yoKart) { sfx(fuerte ? 'aterrizaje' : 'tope'); if (fuerte) this.sacudida = Math.max(this.sacudida, 0.35); }
+    // Premio por un buen salto: un mini turbo al caer.
+    if (fuerte && k.ef.giro <= 0) {
+      k.ef.turbo = Math.max(k.ef.turbo, 0.55);
+      if (k === this.yoKart) this.aviso('✨ ¡Gran salto!', 900, 'grande');
+    }
+  }
+
+  // Cada obstáculo "habla" cuando te acercas: muuu, clic-clic, boing.
+  vocesDeObstaculos(ahora) {
+    if (this.fase !== 'carrera') return;
+    const yo = this.yoKart;
+    const t = (ahora - this.inicio) / 1000;
+    this.pista.obstaculos.forEach((o, i) => {
+      const q = posicionObstaculo(o, t);
+      const d = Math.hypot(q.x - yo.x, q.y - yo.y);
+      if (d < 260 && ahora - (this.vocesObstaculo.get(i) ?? 0) > 3500) {
+        this.vocesObstaculo.set(i, ahora);
+        sfx(`voz-${this.pista.def.id}`);
+      }
+    });
   }
 
   bandaElastica(k) {
@@ -350,7 +437,7 @@ export class Carrera {
     if (k === this.yoKart) {
       k.autopiloto = true;
       sfx('meta');
-      for (let i = 0; i < 3; i++) this.confeti(k.x, k.y, 20, 30);
+      for (let i = 0; i < 3; i++) this.confeti(k.x, k.y, (k.altura ?? 0) + 20, 30);
       this.alTerminarLocal?.(k.lugar);
       this.aviso(`¡Llegaste ${ordinal(k.lugar)}!`, 4000, 'grande');
     }
@@ -403,7 +490,7 @@ export class Carrera {
       if (esYo) sfx('turbo');
       return;
     }
-    if (tipo === 'estrella') { k.ef.estrella = 7; this.confeti(k.x, k.y, 12, 16); if (esYo) sfx('estrella'); return; }
+    if (tipo === 'estrella') { k.ef.estrella = 7; this.confeti(k.x, k.y, (k.altura ?? 0) + 12, 16); if (esYo) sfx('estrella'); return; }
     if (tipo === 'rayo') {
       this.enviar('rayo', { de: k.id });
       this.recibirRayo(k.id);
@@ -415,6 +502,20 @@ export class Carrera {
       if (esYo) sfx('lanzar');
       return;
     }
+    if (tipo === 'fantasma') {
+      k.ef.fantasma = 4.5;
+      if (esYo) sfx('fantasma');
+      // Roba el poder de alguien que va adelante (o de cualquiera si vas primero).
+      const otros = [...this.karts.values()].filter((o) => o !== k && !(o.ef.fantasma > 0));
+      const adelante = otros.filter((o) => o.lugar < k.lugar);
+      const lista = adelante.length ? adelante : otros;
+      const victima = lista[Math.floor(Math.random() * lista.length)];
+      if (victima) {
+        if (victima.local) this.recibirRobar(k.id, victima.id);
+        else this.enviar('robar', { de: k.id, a: victima.id });
+      }
+      return;
+    }
     const p = { id: `${k.id}-${++contadorId}`, tipo, dueno: k.id, edad: 0 };
     if (tipo === 'platano') Object.assign(p, { x: k.x - dx * 30, y: k.y - dy * 30, ang: k.ang, vel: 0, vida: 90 });
     if (tipo === 'cohete') Object.assign(p, { x: k.x + dx * 34, y: k.y + dy * 34, ang: k.ang, vel: Math.max(560, k.vel + 260), vida: 3 });
@@ -422,9 +523,38 @@ export class Carrera {
       const objetivo = this.orden?.find((o) => o.lugar === k.lugar - 1);
       Object.assign(p, { x: k.x + dx * 34, y: k.y + dy * 34, ang: k.ang, vel: 500, vida: 7, obj: objetivo?.id ?? null, idx: k.idx });
     }
+    if (tipo === 'bomba') Object.assign(p, { x: k.x + dx * 26, y: k.y + dy * 26, ang: k.ang, vel: Math.max(300, k.vel + 110), vida: 99, z: (k.altura ?? 0) + 12, vz: 160 });
     this.proyectiles.set(p.id, p);
     this.enviar('item', p);
-    if (esYo) sfx('lanzar');
+    if (esYo) sfx(tipo === 'bomba' ? 'bomba' : 'lanzar');
+  }
+
+  // Robo del fantasma: lo resuelve el equipo dueño del kart robado.
+  recibirRobar(deId, aId) {
+    const v = this.karts.get(aId);
+    if (!v || !v.local) return;
+    let item = null;
+    if (v.item && !v.ruleta && !(v.ef.estrella > 0)) { item = v.item; v.item = null; }
+    if (v === this.yoKart) {
+      sfx('fantasma');
+      this.aviso(item ? `👻 ¡Te robaron ${INFO_ITEMS[item].emoji}!` : '👻 Un fantasma quiso robarte', 1600, 'mal');
+    }
+    const ladron = this.karts.get(deId);
+    if (ladron?.local) this.recibirRobo(deId, item);
+    else this.enviar('robo', { para: deId, item });
+  }
+
+  recibirRobo(paraId, item) {
+    const k = this.karts.get(paraId);
+    if (!k || !k.local) return;
+    if (item && INFO_ITEMS[item] && !k.item && !k.ruleta) {
+      k.item = item;
+      k.ia.usarEn = performance.now() + 900 + Math.random() * 2500;
+    }
+    if (k === this.yoKart) {
+      sfx(item ? 'robo' : 'clic');
+      this.aviso(item ? `👻 ¡Robaste ${INFO_ITEMS[item].emoji}!` : '👻 No tenía nada que robar', 1500, 'grande');
+    }
   }
 
   recibirItem(p) {
@@ -439,25 +569,42 @@ export class Carrera {
 
   efectoImpacto(p) {
     if (p.tipo === 'platano') {
-      this.chispas(p.x, p.y, 4, 6);
+      this.chispas(p.x, p.y, (p.suelo ?? 0) + 4, 6);
       for (let i = 0; i < 6; i++) this.particulas.emitir({ tipo: 'confeti', color: '#ffd21f', x: p.x, y: p.y, z: 4, vx: (Math.random() - 0.5) * 120, vy: (Math.random() - 0.5) * 120, vz: 60 + Math.random() * 60, g: 160, vida: 0.8, tam: 1.4, giro: 0 });
-    } else this.explosion(p.x, p.y, 7);
+    } else if (p.tipo === 'bomba') this.explotarBomba(p);
+    else this.explosion(p.x, p.y, (p.suelo ?? 0) + 7);
+  }
+
+  explotarBomba(p) {
+    if (p.explotada) return;
+    p.explotada = true;
+    const z = (p.suelo ?? 0) + 4;
+    this.explosion(p.x, p.y, z);
+    this.explosion(p.x, p.y, z + 10);
+    this.particulas.emitir({ tipo: 'onda', x: p.x, y: p.y, z: z - 3, vida: 0.45, tam: 12, crece: 6 });
+    const cerca = this.yoKart ? Math.hypot(this.yoKart.x - p.x, this.yoKart.y - p.y) : Infinity;
+    if (cerca < 900) sfx('explosion');
+    if (cerca < 320) this.sacudida = Math.max(this.sacudida, 1 - cerca / 320);
+    for (const k of this.karts.values()) {
+      if (!k.local || k.ef.estrella > 0 || k.ef.fantasma > 0) continue;
+      if (Math.hypot(k.x - p.x, k.y - p.y) < RADIO_BOMBA) this.golpear(k, '💣 ¡BOOM! Te alcanzó la bomba');
+    }
   }
 
   recibirEsfera(i) {
     const e = this.esferas[i];
     if (!e) return;
-    if (e.vuelve <= performance.now()) this.confeti(e.x, e.y, 13, 18);
+    if (e.vuelve <= performance.now()) this.confeti(e.x, e.y, (e.suelo ?? 0) + 13, 18);
     e.vuelve = performance.now() + 3000;
   }
 
   recibirRayo(deId) {
     this.destello = 1;
     this.rayos = { de: deId, hasta: performance.now() + 550 };
-    for (const k of this.karts.values()) if (k.id !== deId && !k.ef.estrella) this.chispas(k.x, k.y, 10, 8);
+    for (const k of this.karts.values()) if (k.id !== deId && !k.ef.estrella) this.chispas(k.x, k.y, (k.altura ?? 0) + 10, 8);
     sfx('rayo');
     for (const k of this.karts.values()) {
-      if (!k.local || k.id === deId || k.ef.estrella) continue;
+      if (!k.local || k.id === deId || k.ef.estrella || k.ef.fantasma > 0) continue;
       k.ef.encogido = 4;
       k.ef.giro = Math.max(k.ef.giro, 0.6);
       k.vel *= 0.5;
@@ -469,7 +616,7 @@ export class Carrera {
   recibirPastel(deId, prog) {
     this.lanzarPastelVisual(deId);
     for (const k of this.karts.values()) {
-      if (!k.local || k.id === deId || k.prog <= prog || k.ef.estrella) continue;
+      if (!k.local || k.id === deId || k.prog <= prog || k.ef.estrella || k.ef.fantasma > 0) continue;
       k.ef.pastel = 4.5;
       if (k === this.yoKart) {
         sfx('pastel');
@@ -486,6 +633,21 @@ export class Carrera {
       p.edad += dt;
       p.vida -= dt;
       if (p.vida <= 0) { this.proyectiles.delete(p.id); continue; }
+      p.suelo = this.pista.altura(p.x, p.y);
+      if (p.tipo === 'bomba') {
+        // Vuela en arco, rebota y se queda en el piso con la mecha encendida.
+        if (p.vz > 0 || p.z > p.suelo + 0.5) {
+          p.vz -= GRAVEDAD * dt;
+          p.z += p.vz * dt;
+          const bx = p.x + Math.cos(p.ang) * p.vel * dt, by = p.y + Math.sin(p.ang) * p.vel * dt;
+          if (this.pista.superficie(bx, by) !== MURO) { p.x = bx; p.y = by; } else p.vel = 0;
+          const s = this.pista.altura(p.x, p.y);
+          if (p.z <= s) { p.z = s; p.vz = p.vel > 120 ? 70 : 0; p.vel *= 0.35; }
+        } else p.z = p.suelo;
+        if (Math.random() < 0.5) this.particulas.emitir({ tipo: 'chispa', x: p.x, y: p.y, z: p.z + 12, vx: (Math.random() - 0.5) * 30, vy: (Math.random() - 0.5) * 30, vz: 30, vida: 0.3, tam: 0.9 });
+        if (p.edad >= MECHA_BOMBA) { this.explotarBomba(p); this.proyectiles.delete(p.id); }
+        continue;
+      }
       if (p.tipo === 'misil') {
         const obj = p.obj ? this.karts.get(p.obj) : null;
         let tx, ty;
@@ -501,14 +663,14 @@ export class Carrera {
       if (p.vel) {
         p.x += Math.cos(p.ang) * p.vel * dt;
         p.y += Math.sin(p.ang) * p.vel * dt;
-        if (this.pista.superficie(p.x, p.y) === MURO) { this.explosion(p.x, p.y, 6); this.proyectiles.delete(p.id); continue; }
+        if (this.pista.superficie(p.x, p.y) === MURO) { this.explosion(p.x, p.y, this.pista.altura(p.x, p.y) + 6); this.proyectiles.delete(p.id); continue; }
         const bx = p.x - Math.cos(p.ang) * 8, by = p.y - Math.sin(p.ang) * 8;
         const r = Math.random;
         if (p.tipo === 'cohete') {
-          this.particulas.emitir({ tipo: 'fuego', x: bx, y: by, z: 6, vx: (r() - 0.5) * 30, vy: (r() - 0.5) * 30, vz: 10, vida: 0.3, tam: 4.5, crece: -0.6 });
+          this.particulas.emitir({ tipo: 'fuego', x: bx, y: by, z: p.suelo + 6, vx: (r() - 0.5) * 30, vy: (r() - 0.5) * 30, vz: 10, vida: 0.3, tam: 4.5, crece: -0.6 });
         } else {
-          this.particulas.emitir({ tipo: 'fuego', x: bx, y: by, z: 7, vx: (r() - 0.5) * 20, vy: (r() - 0.5) * 20, vz: 4, vida: 0.18, tam: 3, crece: -0.5 });
-          if (r() < 0.6) this.particulas.emitir({ tipo: 'humo', x: bx, y: by, z: 7, vx: (r() - 0.5) * 10, vy: (r() - 0.5) * 10, vz: 6, vida: 0.8, tam: 1.6, crece: 2.5, alfa: 0.5 });
+          this.particulas.emitir({ tipo: 'fuego', x: bx, y: by, z: p.suelo + 9, vx: (r() - 0.5) * 20, vy: (r() - 0.5) * 20, vz: 4, vida: 0.18, tam: 3, crece: -0.5 });
+          if (r() < 0.6) this.particulas.emitir({ tipo: 'humo', x: bx, y: by, z: p.suelo + 9, vx: (r() - 0.5) * 10, vy: (r() - 0.5) * 10, vz: 6, vida: 0.8, tam: 1.6, crece: 2.5, alfa: 0.5 });
         }
       }
     }
@@ -523,12 +685,14 @@ export class Carrera {
         if (e.vuelve > ahora) return;
         if ((e.x - k.x) ** 2 + (e.y - k.y) ** 2 < (radio + 12) ** 2) {
           e.vuelve = ahora + 3000;
-          this.confeti(e.x, e.y, 13, 18);
+          this.confeti(e.x, e.y, (e.suelo ?? 0) + 13, 18);
           this.enviar('esfera', { i });
           if (!k.item && !k.ruleta) { k.ruleta = 1.1; }
           if (k === this.yoKart) sfx('esfera');
         }
       });
+      // El fantasma atraviesa obstáculos, proyectiles y karts.
+      if (k.ef.fantasma > 0) continue;
       // Obstáculos que cruzan la pista
       const t = (ahora - this.inicio) / 1000;
       const radioObs = this.pista.def.obstaculo.tam * 0.38;
@@ -540,23 +704,25 @@ export class Carrera {
             const nx = k.x + (dx / d) * 6, ny = k.y + (dy / d) * 6;
             if (this.pista.superficie(nx, ny) !== MURO) { k.x = nx; k.y = ny; }
           }
-          if (!k.ef.estrella) this.golpear(k, this.pista.def.obstaculo.texto);
+          if (!k.ef.estrella) { if (k === this.yoKart && k.ef.giro <= 0) sfx(`voz-${this.pista.def.id}`); this.golpear(k, this.pista.def.obstaculo.texto); }
           else if (k === this.yoKart && Math.random() < 0.2) sfx('choque');
         }
       }
       // Proyectiles
       for (const p of this.proyectiles.values()) {
         if (p.dueno === k.id && p.edad < 0.8) continue;
+        if (p.tipo === 'bomba' && p.z > (p.suelo ?? 0) + 8) continue;   // va volando por encima
+        if (k.enAire && (k.altura ?? 0) > (p.suelo ?? 0) + 10) continue;  // el kart pasa saltando por encima
         if ((p.x - k.x) ** 2 + (p.y - k.y) ** 2 < (radio + 10) ** 2) {
           this.proyectiles.delete(p.id);
           this.efectoImpacto(p);
           this.enviar('golpe', { p: p.id });
-          if (!k.ef.estrella) this.golpear(k, p.tipo === 'platano' ? '🍌 ¡Resbalaste!' : '💥 ¡Te dieron!');
+          if (p.tipo !== 'bomba' && !k.ef.estrella) this.golpear(k, p.tipo === 'platano' ? '🍌 ¡Resbalaste!' : '💥 ¡Te dieron!');
         }
       }
       // Otros karts
       for (const o of this.karts.values()) {
-        if (o === k) continue;
+        if (o === k || o.ef.fantasma > 0) continue;
         const dx = k.x - o.x, dy = k.y - o.y;
         const d = Math.hypot(dx, dy);
         if (d > 0.01 && d < 26) {
@@ -586,7 +752,7 @@ export class Carrera {
     const lista = [];
     for (const k of this.karts.values()) {
       if (!k.local) continue;
-      const f = (k.ef.estrella ? 1 : 0) | (k.ef.giro ? 2 : 0) | (k.ef.encogido ? 4 : 0) | (k.ef.turbo ? 8 : 0) | (k.terminado ? 16 : 0);
+      const f = (k.ef.estrella ? 1 : 0) | (k.ef.giro ? 2 : 0) | (k.ef.encogido ? 4 : 0) | (k.ef.turbo ? 8 : 0) | (k.terminado ? 16 : 0) | (k.enAire ? 32 : 0) | (k.ef.fantasma ? 64 : 0);
       lista.push([k.id, Math.round(k.x), Math.round(k.y), Math.round(k.ang * 100), Math.round(k.vel), Math.round(k.prog * 1000), f]);
     }
     if (lista.length) this.enviar('e', lista);
@@ -604,6 +770,8 @@ export class Carrera {
       k.ef.giro = f & 2 ? 0.2 : 0;
       k.ef.encogido = f & 4 ? 1 : 0;
       k.ef.turbo = f & 8 ? 0.2 : 0;
+      k.enAire = !!(f & 32);
+      k.ef.fantasma = f & 64 ? 0.3 : 0;
     }
   }
 
@@ -645,6 +813,8 @@ export class Carrera {
     this.buf.height = this.alto;
     this.img = this.bctx.createImageData(ancho, this.alto);
     this.pix = new Uint32Array(this.img.data.buffer);
+    this.ybuf = new Int16Array(ancho);
+    this.ocl = new Int16Array(NIVELES_OCL * ancho);
     const vertical = ancho / this.alto < 0.8;
     this.horizonte = Math.round(this.alto * (vertical ? 0.42 : 0.36));
     this.focalBase = Math.min(1.22 * this.alto, Math.max(ancho * 1.1, this.alto * 0.5));
@@ -666,7 +836,7 @@ export class Carrera {
 
   dibujar(ahora) {
     const ctx = this.ctx;
-    const W = this.buf.width, H = this.alto, hz = this.horizonte;
+    const W = this.buf.width, H = this.alto;
     const sujeto = this.camara();
     if (!sujeto) return;
     const dt = this.dtUltimo ?? 0.016;
@@ -681,34 +851,17 @@ export class Carrera {
     const temblor = this.sacudida * 4;
     const camx = sujeto.x - ca * DIST_CAM + (Math.random() - 0.5) * temblor;
     const camy = sujeto.y - sa * DIST_CAM + (Math.random() - 0.5) * temblor;
-    const rx = -sa, ry = ca;
+    // Altura de la cámara: sigue al kart y nunca se mete dentro de una loma.
+    const altura = this.pista.altura;
+    const zKart = sujeto.altura ?? 0;
+    const objetivoZ = Math.max(zKart + ALTURA_CAM, altura(camx, camy) + 12);
+    this.camZ = this.camZ === undefined ? objetivoZ : this.camZ + (objetivoZ - this.camZ) * Math.min(1, dt * 6);
+    // Cabeceo: si adelante sube, la cámara mira un poco hacia arriba (y al revés en las bajadas).
+    const pendiente = (altura(sujeto.x + ca * 170, sujeto.y + sa * 170) - (sujeto.suelo ?? zKart)) / 170;
+    this.cabeceo = (this.cabeceo ?? 0) + (limitar(pendiente, -0.22, 0.22) - (this.cabeceo ?? 0)) * Math.min(1, dt * 3);
+    const hz = Math.round(limitar(this.horizonte + this.cabeceo * focal * 0.55, H * 0.15, H * 0.62));
 
-    // Piso (modo 7).
-    const tex = this.pista.textura, muro = this.pista.colorMuro, pix = this.pix;
-    const [nr, ng, nb] = this.pista.def.colores.niebla;
-    for (let y = 0; y < hz; y++) pix.fill(0, y * W, y * W + W);
-    for (let y = hz; y < H; y++) {
-      const dy = y - hz + 0.5;
-      const z = (ALTURA_CAM * focal) / dy;
-      const fila = y * W;
-      if (z > LEJOS) { pix.fill((255 << 24) | (nb << 16) | (ng << 8) | nr, fila, fila + W); continue; }
-      const esc = z / focal;
-      let wx = camx + ca * z - rx * (W / 2) * esc;
-      let wy = camy + sa * z - ry * (W / 2) * esc;
-      const px = rx * esc, py = ry * esc;
-      const a = Math.min(0.85, (z / LEJOS) ** 2);
-      const b = 1 - a;
-      const fr = nr * a, fg = ng * a, fb = nb * a;
-      for (let x = 0; x < W; x++) {
-        const ix = wx | 0, iy = wy | 0;
-        let c = (ix >= 0 && iy >= 0 && ix < MUNDO && iy < MUNDO) ? tex[iy * MUNDO + ix] : muro;
-        if (a > 0.02) {
-          c = (255 << 24) | (((c >> 16 & 255) * b + fb) << 16) | (((c >> 8 & 255) * b + fg) << 8) | ((c & 255) * b + fr);
-        }
-        pix[fila + x] = c;
-        wx += px; wy += py;
-      }
-    }
+    this.dibujarTerreno(camx, camy, this.camZ, ca, sa, focal, hz);
     this.bctx.putImageData(this.img, 0, 0);
 
     const CW = this.canvas.width, CH = this.canvas.height;
@@ -719,7 +872,7 @@ export class Carrera {
     ctx.imageSmoothingQuality = 'medium';
     ctx.drawImage(this.buf, 0, 0, CW, CH);
 
-    const cam = crearCamara({ x: camx, y: camy, h: ALTURA_CAM, ang: this.camAng, W, hz, focal, k, kh });
+    const cam = crearCamara({ x: camx, y: camy, h: this.camZ, ang: this.camAng, W, hz, focal, k, kh });
     this.cam = cam;
     const escena = [];
     for (const v of this.pista.vallas) {
@@ -727,52 +880,76 @@ export class Carrera {
       if (z > 8 && z < LEJOS) escena.push({ z, dibujar: () => this.dibujarValla(cam, v, z) });
     }
     for (const d of this.pista.deco) {
-      const p = cam.proyectar(d.x, d.y, 0);
+      const p = cam.proyectar(d.x, d.y, d.z);
       if (!p || p.z < DIST_CAM * 0.8 || p.z > LEJOS) continue;
       escena.push({
         z: p.z,
         dibujar: () => {
           const t = d.tam * p.s;
           if (t < 2) return;
+          const recorte = this.recortar(p.sx - t / 2, p.sx + t / 2, p.sy, p.z);
           ctx.fillStyle = 'rgba(20,10,40,0.2)';
           ctx.beginPath(); ctx.ellipse(p.sx, p.sy, t * 0.32, t * 0.09, 0, 0, Math.PI * 2); ctx.fill();
           ctx.drawImage(imagenEmoji(d.emoji), p.sx - t / 2, p.sy - t * 0.93, t, t);
+          if (recorte) ctx.restore();
         },
       });
     }
     for (const e of this.esferas) {
       if (e.vuelve > ahora) continue;
-      const z = cam.profundidad(e.x, e.y);
-      if (z > 6 && z < LEJOS) escena.push({ z, dibujar: () => dibujarEsfera(ctx, cam, e, ahora) });
+      const p = cam.proyectar(e.x, e.y, e.suelo);
+      if (!p || p.z < 6 || p.z > LEJOS) continue;
+      escena.push({
+        z: p.z,
+        dibujar: () => {
+          const r = 12 * p.s;
+          const recorte = this.recortar(p.sx - r, p.sx + r, p.sy, p.z);
+          dibujarEsfera(ctx, cam, e, ahora);
+          if (recorte) ctx.restore();
+        },
+      });
     }
     const tCarrera = (ahora - this.inicio) / 1000;
     for (const o of this.pista.obstaculos) {
       const q = posicionObstaculo(o, tCarrera);
+      q.suelo = altura(q.x, q.y);
       const z = cam.profundidad(q.x, q.y);
       if (z > 10 && z < LEJOS) escena.push({ z, dibujar: () => this.dibujarObstaculo(cam, o, q, ahora) });
     }
     for (const pr of this.proyectiles.values()) {
-      const z = cam.profundidad(pr.x, pr.y);
-      if (z < 6 || z > LEJOS) continue;
-      const fn = pr.tipo === 'platano' ? dibujarPlatano : pr.tipo === 'misil' ? dibujarCohete3D : dibujarBolaFuego;
-      escena.push({ z, dibujar: () => fn(ctx, cam, pr, ahora) });
+      const p = cam.proyectar(pr.x, pr.y, pr.suelo ?? 0);
+      if (!p || p.z < 6 || p.z > LEJOS) continue;
+      const fn = DIBUJO_PROYECTIL[pr.tipo] ?? dibujarBolaFuego;
+      escena.push({
+        z: p.z,
+        dibujar: () => {
+          const r = 16 * p.s;
+          const recorte = this.recortar(p.sx - r, p.sx + r, p.sy, p.z);
+          fn(ctx, cam, pr, ahora);
+          if (recorte) ctx.restore();
+        },
+      });
     }
     for (const kt of this.karts.values()) {
-      const z = cam.profundidad(kt.x, kt.y);
-      if (z < 8 || z > LEJOS) continue;
+      const p = cam.proyectar(kt.x, kt.y, kt.suelo ?? 0);
+      if (!p || p.z < 8 || p.z > LEJOS) continue;
       // Un kart que pasa pegado a la cámara se vuelve medio transparente para no tapar la vista.
-      const tapa = kt !== sujeto && z < DIST_CAM * 0.75;
+      const tapa = kt !== sujeto && p.z < DIST_CAM * 0.75;
       escena.push({
-        z,
+        z: p.z,
         dibujar: () => {
-          if (tapa) ctx.globalAlpha = 0.45;
+          const r = 20 * p.s;
+          const recorte = kt === sujeto ? false : this.recortar(p.sx - r, p.sx + r, p.sy, p.z);
+          ctx.globalAlpha = kt.ef.fantasma > 0 ? (kt === this.yoKart ? 0.5 : 0.22) : tapa ? 0.45 : 1;
           const pc = dibujarKart3D(ctx, cam, kt, ahora);
           ctx.globalAlpha = 1;
+          if (recorte) ctx.restore();
+          if (kt.ef.fantasma > 0 && pc) this.dibujarFantasma(pc, kt, ahora);
           this.etiqueta(kt, pc);
         },
       });
     }
-    escena.push(...this.particulas.elementos(ctx, cam));
+    escena.push(...this.particulas.elementos(ctx, cam, (sx, sy, z) => this.visible(sx, sy, z)));
     escena.sort((a, b) => b.z - a.z);
     for (const s of escena) s.dibujar();
 
@@ -782,17 +959,117 @@ export class Carrera {
     this.dibujarHud(ctx, CW, CH, ahora);
   }
 
+  // Terreno con alturas ("voxel space"): se dibuja por columnas de adelante hacia atrás; cada
+  // columna solo pinta lo que asoma por encima de lo ya dibujado. Así las lomas tapan lo de atrás.
+  dibujarTerreno(camx, camy, camz, ca, sa, focal, hz) {
+    const W = this.buf.width, H = this.alto, pix = this.pix;
+    const tex = this.pista.textura, muro = this.pista.colorMuro;
+    const alt = this.pista.alturaFina, L = LADO_RELIEVE;
+    const techo = Math.max(this.pista.alturaFuera, 0), subida = this.pista.subidaFuera;
+    const [nr, ng, nb] = this.pista.def.colores.niebla;
+    const colorNiebla = (255 << 24) | (nb << 16) | (ng << 8) | nr;
+    const ybuf = this.ybuf, ocl = this.ocl;
+    pix.fill(0);
+    ybuf.fill(H);
+    const rx = -sa, ry = ca;
+    const C = ALTURA_CAM * focal;
+    let z = 22, nivel = 0, siguiente = PASO_OCL;
+    while (z < LEJOS) {
+      while (z >= siguiente && nivel < NIVELES_OCL) { ocl.set(ybuf, nivel * W); nivel++; siguiente += PASO_OCL; }
+      const esc = z / focal;
+      let wx = camx + ca * z - rx * (W / 2) * esc;
+      let wy = camy + sa * z - ry * (W / 2) * esc;
+      const dx = rx * esc, dy = ry * esc;
+      const inv = focal / z;
+      const a = Math.min(0.85, (z / LEJOS) ** 2), b = 1 - a;
+      const fr = nr * a, fg = ng * a, fb = nb * a;
+      const fino = z < 260;
+      for (let x = 0; x < W; x++, wx += dx, wy += dy) {
+        const yb = ybuf[x];
+        if (yb <= 0) continue;
+        let h, c;
+        if (wx >= 0 && wy >= 0 && wx < MUNDO && wy < MUNDO) {
+          const fx = wx / PASO_RELIEVE - 0.5, fy = wy / PASO_RELIEVE - 0.5;
+          if (fino && fx > 0 && fy > 0 && fx < L - 1 && fy < L - 1) {
+            const ix = fx | 0, iy = fy | 0, tx = fx - ix, ty = fy - iy, i0 = iy * L + ix;
+            const h0 = alt[i0] + (alt[i0 + 1] - alt[i0]) * tx;
+            const h1 = alt[i0 + L] + (alt[i0 + L + 1] - alt[i0 + L]) * tx;
+            h = h0 + (h1 - h0) * ty;
+          } else h = alt[((wy / PASO_RELIEVE) | 0) * L + ((wx / PASO_RELIEVE) | 0)];
+          c = tex[(wy | 0) * MUNDO + (wx | 0)];
+        } else {
+          // Fuera del mundo: la orilla del terreno se prolonga (y sube si hay montañas).
+          const cx = wx < 0 ? 0 : wx >= MUNDO ? MUNDO - 1 : wx, cy = wy < 0 ? 0 : wy >= MUNDO ? MUNDO - 1 : wy;
+          const borde = alt[((cy / PASO_RELIEVE) | 0) * L + ((cx / PASO_RELIEVE) | 0)];
+          h = Math.min(techo, borde + Math.hypot(wx - cx, wy - cy) * subida);
+          c = muro;
+        }
+        let ys = (hz + (camz - h) * inv) | 0;
+        if (ys < 0) ys = 0;
+        if (ys < yb) {
+          if (a > 0.02) c = (255 << 24) | (((c >> 16 & 255) * b + fb) << 16) | (((c >> 8 & 255) * b + fg) << 8) | ((c & 255) * b + fr);
+          for (let y = ys, i = ys * W + x; y < yb; y++, i += W) pix[i] = c;
+          ybuf[x] = ys;
+        }
+      }
+      // Pasos más finos cerca (cada paso avanza ~3 píxeles en pantalla) y más largos lejos.
+      z += Math.max(0.35, Math.min((3 * z * z) / C, z * 0.025 + 1));
+    }
+    while (nivel < NIVELES_OCL) { ocl.set(ybuf, nivel * W); nivel++; }
+    // Lo que quedó sin pintar bajo el horizonte es niebla lejana.
+    for (let x = 0; x < W; x++) for (let y = Math.max(0, hz), i = y * W + x; y < ybuf[x]; y++, i += W) pix[i] = colorNiebla;
+  }
+
+  // Recorta lo que va a dibujarse para que las lomas más cercanas lo tapen. Devuelve true si
+  // hizo ctx.save() (quien llama debe hacer ctx.restore()).
+  recortar(x0, x1, yBase, z) {
+    const n = Math.floor(z / PASO_OCL) - 1;
+    if (n < 0 || !this.cam) return false;
+    const W = this.buf.width, k = this.cam.k, kh = this.cam.kh, ocl = this.ocl;
+    const c0 = limitar(Math.floor(x0 / k), 0, W - 1), c1 = limitar(Math.ceil(x1 / k), 0, W - 1);
+    let minimo = Infinity;
+    for (let c = c0; c <= c1; c++) minimo = Math.min(minimo, ocl[n * W + c]);
+    if (minimo * kh >= yBase - 1) return false;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(c0 * k, -10);
+    const paso = Math.max(1, Math.ceil((c1 - c0) / 24));
+    for (let c = c0; c <= c1; c += paso) { ctx.lineTo(c * k, ocl[n * W + c] * kh); ctx.lineTo((c + paso) * k, ocl[n * W + c] * kh); }
+    ctx.lineTo((c1 + 1) * k, -10);
+    ctx.closePath();
+    ctx.clip();
+    return true;
+  }
+
+  visible(sx, sy, z) {
+    const n = Math.floor(z / PASO_OCL) - 1;
+    if (n < 0 || !this.cam) return true;
+    const c = Math.floor(sx / this.cam.k);
+    if (c < 0 || c >= this.buf.width) return true;
+    return sy < this.ocl[n * this.buf.width + c] * this.cam.kh;
+  }
+
+  dibujarFantasma(pc, kt, ahora) {
+    const ctx = this.ctx;
+    const t = 14 * pc.s;
+    ctx.globalAlpha = 0.75;
+    ctx.drawImage(imagenEmoji('👻'), pc.sx + t * 0.3, pc.sy - t * 1.2 + Math.sin(ahora / 200) * t * 0.1, t, t);
+    ctx.globalAlpha = 1;
+  }
+
   dibujarObstaculo(cam, o, q, ahora) {
-    const p = cam.proyectar(q.x, q.y, 0);
+    const p = cam.proyectar(q.x, q.y, q.suelo);
     if (!p) return;
     const ctx = this.ctx;
     const ob = this.pista.def.obstaculo;
     const t = ob.tam * p.s;
     if (t < 2) return;
+    const recorte = this.recortar(p.sx - t / 2, p.sx + t / 2, p.sy, p.z);
     ctx.fillStyle = 'rgba(20,10,40,0.3)';
     ctx.beginPath(); ctx.ellipse(p.sx, p.sy, t * 0.42, t * 0.12, 0, 0, Math.PI * 2); ctx.fill();
     // Hacia dónde se mueve en pantalla, para voltear la figura.
-    const adelante = cam.proyectar(q.x + o.nx * q.sentido * 10, q.y + o.ny * q.sentido * 10, 0);
+    const adelante = cam.proyectar(q.x + o.nx * q.sentido * 10, q.y + o.ny * q.sentido * 10, q.suelo);
     const derecha = adelante ? adelante.sx > p.sx : true;
     const brinco = Math.abs(Math.sin(ahora / 140 + o.fase)) * 3 * p.s;
     ctx.save();
@@ -802,13 +1079,16 @@ export class Carrera {
     if (derecha && !ob.rueda) ctx.scale(-1, 1);
     ctx.drawImage(imagenEmoji(ob.emoji, true), -t / 2, -t / 2, t, t);
     ctx.restore();
+    if (recorte) ctx.restore();
   }
 
   dibujarValla(cam, v, z) {
     const ALT = 9;
-    const a0 = cam.proyectar(v.a.x, v.a.y, 0), b0 = cam.proyectar(v.b.x, v.b.y, 0);
-    const a1 = cam.proyectar(v.a.x, v.a.y, ALT), b1 = cam.proyectar(v.b.x, v.b.y, ALT);
+    const a0 = cam.proyectar(v.a.x, v.a.y, v.a.z), b0 = cam.proyectar(v.b.x, v.b.y, v.b.z);
+    const a1 = cam.proyectar(v.a.x, v.a.y, v.a.z + ALT), b1 = cam.proyectar(v.b.x, v.b.y, v.b.z + ALT);
     if (!a0 || !b0 || !a1 || !b1) return;
+    // Si una loma la tapa, no se dibuja.
+    if (!this.visible((a1.sx + b1.sx) / 2, (a1.sy + b1.sy) / 2, z)) return;
     const ctx = this.ctx;
     const nx = -(v.b.y - v.a.y), ny = v.b.x - v.a.x;
     const l = Math.hypot(nx, ny) || 1;
@@ -905,7 +1185,7 @@ export class Carrera {
     const ctx = this.ctx;
     for (const kt of this.karts.values()) {
       if (kt.id === this.rayos.de) continue;
-      const p = cam.proyectar(kt.x, kt.y, 14);
+      const p = cam.proyectar(kt.x, kt.y, (kt.altura ?? 0) + 14);
       if (!p) continue;
       const puntos = [[p.sx + (Math.random() - 0.5) * 80, 0]];
       for (let i = 1; i < 8; i++) puntos.push([p.sx + (Math.random() - 0.5) * 60 * (1 - i / 8), (p.sy * i) / 8]);
@@ -950,12 +1230,16 @@ export class Carrera {
       const [x, y, z] = atras(-14.5, r() < 0.5 ? -2.5 : 2.5, 5.3);
       P.emitir({ tipo: 'humo', x, y, z, vx: fx * 20, vy: fy * 20, vz: 10, vida: 0.6, tam: 1.4, crece: 2.5, alfa: 0.45 });
     }
-    if (k.sobrePasto && v > 45 && r() < dt * 30) {
+    if (k.sobrePasto && !k.enAire && v > 45 && r() < dt * 30) {
       const [x, y, z] = atras(-8, (r() - 0.5) * 18, 1);
       P.emitir({ tipo: 'polvo', x, y, z, vx: fx * 30 + (r() - 0.5) * 30, vy: fy * 30 + (r() - 0.5) * 30, vz: 15 + r() * 15, vida: 0.7, tam: 2.2, crece: 1.8, alfa: 0.7 });
       P.emitir({ tipo: 'confeti', color: this.pista.def.colores.pasto[1], x, y, z, vx: fx * 40 + (r() - 0.5) * 40, vy: fy * 40 + (r() - 0.5) * 40, vz: 30 + r() * 30, g: 140, vida: 0.6, tam: 0.7, giro: r() * 6 });
     }
-    if (!k.sobrePasto && v > 170 && Math.abs(k.volante ?? 0) > 0.7 && r() < dt * 30) {
+    if (k === this.yoKart && !k.sobrePasto && !k.enAire && v > 170 && Math.abs(k.volante ?? 0) > 0.75 && performance.now() - (this.ultimoDerrape ?? 0) > 140) {
+      this.ultimoDerrape = performance.now();
+      sfx('derrape');
+    }
+    if (!k.sobrePasto && !k.enAire && v > 170 && Math.abs(k.volante ?? 0) > 0.7 && r() < dt * 30) {
       const [x, y, z] = atras(-7.5, r() < 0.5 ? -9 : 9, 0.5);
       P.emitir({ tipo: 'humo', x, y, z, vx: (r() - 0.5) * 15, vy: (r() - 0.5) * 15, vz: 8, vida: 0.7, tam: 2.4, crece: 2, alfa: 0.55 });
     }

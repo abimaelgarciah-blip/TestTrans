@@ -257,13 +257,14 @@ export function dibujarKart3D(ctx, cam, kt, ahora) {
   };
 
   // Sombra en el piso.
-  const sombra = [[15, -11], [15, 11], [-15, 11], [-15, -11]].map(([lx, ly]) => cam.proyectar(kt.x + (ca * lx - sa * ly) * esc, kt.y + (sa * lx + ca * ly) * esc, 0));
+  const suelo = kt.suelo ?? 0;
+  const sombra = [[15, -11], [15, 11], [-15, 11], [-15, -11]].map(([lx, ly]) => cam.proyectar(kt.x + (ca * lx - sa * ly) * esc, kt.y + (sa * lx + ca * ly) * esc, suelo));
   if (sombra.every(Boolean)) {
     ctx.beginPath();
     ctx.moveTo(sombra[0].sx, sombra[0].sy);
     for (const p of sombra) ctx.lineTo(p.sx, p.sy);
     ctx.closePath();
-    ctx.fillStyle = `rgba(20,10,40,${0.32 - Math.min(0.2, z0 * 0.03)})`;
+    ctx.fillStyle = `rgba(20,10,40,${0.32 - Math.min(0.22, Math.max(0, z0 - suelo) * 0.012)})`;
     ctx.fill();
   }
   if (kt.ef.estrella) {
@@ -320,13 +321,13 @@ export function dibujarCohete3D(ctx, cam, pr, ahora) {
   const ca = Math.cos(pr.ang), sa = Math.sin(pr.ang);
   const giro = ahora / 90;
   const cg = Math.cos(giro), sg = Math.sin(giro);
-  const z0 = 9 + Math.sin(ahora / 120) * 0.8;
+  const z0 = (pr.suelo ?? 0) + 9 + Math.sin(ahora / 120) * 0.8;
   const E = 1.75;
   const aMundo = (lx, ly, lz) => {
     const y2 = ly * cg - lz * sg, z2 = ly * sg + lz * cg;
     return [pr.x + (ca * lx - sa * y2) * E, pr.y + (sa * lx + ca * y2) * E, z2 * E + z0];
   };
-  const s = cam.proyectar(pr.x, pr.y, 0);
+  const s = cam.proyectar(pr.x, pr.y, pr.suelo ?? 0);
   if (s) sombraSuelo(ctx, s, 7);
   dibujarMalla(ctx, cam, COHETE, aMundo, COLORES_COHETE, { contorno: s && s.z < 500 ? 1.2 : 0 });
 }
@@ -340,7 +341,7 @@ function sombraSuelo(ctx, p, radio) {
 
 // Cáscara de plátano: cuerpo y tres "hojas" caídas.
 export function dibujarPlatano(ctx, cam, pr, ahora) {
-  const p = cam.proyectar(pr.x, pr.y, 0);
+  const p = cam.proyectar(pr.x, pr.y, pr.suelo ?? 0);
   if (!p) return;
   sombraSuelo(ctx, p, 7);
   const u = p.s * 0.72;
@@ -383,9 +384,9 @@ export function dibujarPlatano(ctx, cam, pr, ahora) {
 }
 
 export function dibujarBolaFuego(ctx, cam, pr, ahora) {
-  const z = 6;
+  const z = (pr.suelo ?? 0) + 6;
   const p = cam.proyectar(pr.x, pr.y, z);
-  const s = cam.proyectar(pr.x, pr.y, 0);
+  const s = cam.proyectar(pr.x, pr.y, pr.suelo ?? 0);
   if (!p) return;
   if (s) sombraSuelo(ctx, s, 6);
   const r = (7 + Math.sin(ahora / 40) * 0.8) * p.s;
@@ -406,13 +407,41 @@ export function dibujarBolaFuego(ctx, cam, pr, ahora) {
   ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
 }
 
+// Bomba: vuela en arco y, ya en el piso, la mecha chisporrotea y parpadea cada vez más rápido.
+export function dibujarBomba(ctx, cam, pr, ahora) {
+  const suelo = pr.suelo ?? 0;
+  const z = (pr.z ?? suelo) + 6;
+  const p = cam.proyectar(pr.x, pr.y, z);
+  const s = cam.proyectar(pr.x, pr.y, suelo);
+  if (!p) return;
+  if (s) sombraSuelo(ctx, s, 7 * Math.max(0.4, 1 - (z - suelo) / 80));
+  const t = 17 * p.s;
+  const falta = Math.max(0, 2.1 - (pr.edad ?? 0));
+  const ritmo = falta < 0.7 ? 60 : falta < 1.4 ? 120 : 240;
+  const roja = Math.floor(ahora / ritmo) % 2 === 0;
+  ctx.save();
+  ctx.translate(p.sx, p.sy - t * 0.1);
+  ctx.rotate(pr.vz > 0 || (pr.z ?? suelo) > suelo + 1 ? ahora / 90 : Math.sin(ahora / 70) * 0.06);
+  const escala = 1 + (falta < 0.7 ? Math.sin(ahora / 30) * 0.08 : 0);
+  ctx.scale(escala, escala);
+  if (roja) {
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, t * 0.9);
+    g.addColorStop(0, 'rgba(255,60,60,0.7)');
+    g.addColorStop(1, 'rgba(255,60,60,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, t * 0.9, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.drawImage(imagenEmoji('💣', true), -t / 2, -t / 2, t, t);
+  ctx.restore();
+}
+
 export function dibujarEsfera(ctx, cam, e, ahora) {
   const aparece = Math.min(1, Math.max(0, (ahora - e.vuelve) / 350));
   if (aparece <= 0) return;
   const escala = aparece < 1 ? 1 + Math.sin(aparece * Math.PI) * 0.35 : 1;
-  const flota = 13 + Math.sin(ahora / 260 + e.x) * 2.2;
+  const flota = (e.suelo ?? 0) + 13 + Math.sin(ahora / 260 + e.x) * 2.2;
   const p = cam.proyectar(e.x, e.y, flota);
-  const s = cam.proyectar(e.x, e.y, 0);
+  const s = cam.proyectar(e.x, e.y, e.suelo ?? 0);
   if (!p) return;
   if (s) sombraSuelo(ctx, s, 8 * escala);
   const r = 8.5 * p.s * escala * aparece;
@@ -486,22 +515,24 @@ export class Particulas {
     if (this.lista.length > 900) return;
     this.lista.push({ vx: 0, vy: 0, vz: 0, g: 0, crece: 0, alfa: 1, ...p, max: p.vida });
   }
-  actualizar(dt) {
+  actualizar(dt, suelo) {
     for (const p of this.lista) {
       p.vida -= dt;
       p.vz -= p.g * dt;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
-      if (p.z < 0) { p.z = 0; p.vz *= -0.35; p.vx *= 0.7; p.vy *= 0.7; }
+      const piso = suelo ? suelo(p.x, p.y) : 0;
+      if (p.z < piso) { p.z = piso; p.vz *= -0.35; p.vx *= 0.7; p.vy *= 0.7; }
       if (p.giro !== undefined) p.giro += dt * 8;
     }
     this.lista = this.lista.filter((p) => p.vida > 0);
   }
   // Devuelve objetos { z, dibujar } para ordenarlos con el resto de la escena.
-  elementos(ctx, cam) {
+  elementos(ctx, cam, visible) {
     const salida = [];
     for (const p of this.lista) {
       const pr = cam.proyectar(p.x, p.y, p.z);
       if (!pr || pr.z < 30 || pr.z > 1300) continue; // muy cerca de la cámara se verían como manchas gigantes
+      if (visible && !visible(pr.sx, pr.sy, pr.z)) continue; // detrás de una loma
       salida.push({
         z: pr.z,
         dibujar: () => {
@@ -509,7 +540,11 @@ export class Particulas {
           const r = p.tam * pr.s * (1 + p.crece * t);
           if (r < 0.4) return;
           ctx.globalAlpha = Math.max(0, Math.min(1, (p.vida / p.max) * 1.4)) * p.alfa;
-          if (p.tipo === 'confeti') {
+          if (p.tipo === 'onda') {
+            ctx.strokeStyle = `rgba(255,${180 + Math.round(60 * t)},90,1)`;
+            ctx.lineWidth = Math.max(1.5, r * 0.12);
+            ctx.beginPath(); ctx.ellipse(pr.sx, pr.sy, r, r * 0.32, 0, 0, Math.PI * 2); ctx.stroke();
+          } else if (p.tipo === 'confeti') {
             ctx.fillStyle = p.color;
             ctx.save();
             ctx.translate(pr.sx, pr.sy);
